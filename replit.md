@@ -1,6 +1,6 @@
-# [Project name]
+# IMOEX Bot
 
-_Replace the heading above with the project's name, and this line with one sentence describing what this app does for users._
+Telegram-бот на русском языке с актуальными котировками и историческими данными MOEX ISS API.
 
 ## Run & Operate
 
@@ -9,7 +9,8 @@ _Replace the heading above with the project's name, and this line with one sente
 - `pnpm run build` — typecheck + build all packages
 - `pnpm --filter @workspace/api-spec run codegen` — regenerate API hooks and Zod schemas from the OpenAPI spec
 - `pnpm --filter @workspace/db run push` — push DB schema changes (dev only)
-- Required env: `DATABASE_URL` — Postgres connection string
+- Required secret: `TELEGRAM_BOT_TOKEN` — token from BotFather
+- MOEX ISS is public and does not require a separate API key
 
 ## Stack
 
@@ -22,15 +23,21 @@ _Replace the heading above with the project's name, and this line with one sente
 
 ## Where things live
 
-_Populate as you build — short repo map plus pointers to the source-of-truth file for DB schema, API contracts, theme files, etc._
+- `artifacts/api-server/src/bot/telegram.ts` — Telegram polling and command handlers
+- `artifacts/api-server/src/bot/moex.ts` — typed MOEX ISS API client and data formatting models
+- `artifacts/api-server/src/routes/` — HTTP API routes
 
 ## Architecture decisions
 
-_Populate as you build — non-obvious choices a reader couldn't infer from the code (3-5 bullets)._
+- Telegram uses long polling, so the bot runs without a public webhook URL.
+- MOEX requests use the native Node `fetch`; no MOEX credential or SDK is needed.
+- Market data is read live and is not presented as investment advice.
 
 ## Product
 
-_Describe the high-level user-facing capabilities of this app once they exist._
+- `/start` and `/help` show the bot guide.
+- `/imoex` returns the current IMOEX index value and daily range.
+- `/quote TICKER`, `/top`, and `/candles TICKER [days]` return live MOEX data.
 
 ## User preferences
 

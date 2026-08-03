@@ -1,0 +1,1230 @@
+research/feature_engine.py
+
+
+"""
+Feature Engine - расчет признаков для каждой свечи
+"""
+import pandas as pd
+import numpy as np
+from typing import Dict, List
+import pandas_ta as ta
+
+from config import config
+from utils.logger import logger
+
+
+class FeatureEngine:
+    """Движок расчета признаков"""
+    
+    def __init__(self):
+        self.config = config
+    
+    def calculate_features(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        Рассчитать все признаки для DataFrame свечей
+        
+        Args:
+            df: DataFrame со свечами (open, high, low, close, volume)
+            
+        Returns:
+            DataFrame с признаками
+        """
+        if df.empty:
+            return pd.DataFrame()
+        
+        df = df.copy()
+        
+        # Price Features
+        df = self._calculate_price_features(df)
+        
+        # Candle Features
+        df = self._calculate_candle_features(df)
+        
+        # Volume Features
+        df = self._calculate_volume_features(df)
+        
+        # Volatility Features
+        df = self._calculate_volatility_features(df)
+        
+        # Technical Indicators
+        df = self._calculate_technical_indicators(df)
+        
+        return df
+    
+    def _calculate_price_features(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Расчет ценовых признаков"""
+        
+        # Изменение цены за разные периоды
+        for period in self.config.PRICE_CHANGE_PERIODS:
+            df[f'price_change_{period}'] = df['close'].pct_change(period) * 100
+        
+        # Ускорение движения
+        df['acceleration'] = df['price_change_5'] - df['price_change_1']
+        
+        # Расстояние до максимума/минимума
+        df['day_high'] = df['high'].rolling(window=24*4).max()  # 24 часа для 15-мин свечей
+        df['day_low'] = df['low'].rolling(window=24*4).min()
+        
+        df['distance_to_high'] = ((df['close'] - df['day_high']) / df['day_high']) * 100
+        df['distance_to_low'] = ((df['close'] - df['day_low']) / df['day_low']) * 100
+        
+        return df
+    
+    def _calculate_candle_features(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Расчет свечных признаков"""
+        
+        # Размеры свечи
+        df['body_size'] = abs(df['close'] - df['open'])
+        df['upper_shadow'] = df['high'] - df[['open', 'close']].max(axis=1)
+        df['lower_shadow'] = df[['open', 'close']].min(axis=1) - df['low']
+        
+        df['candle_range'] = df['high'] - df['low']
+        df['body_to_range'] = df['body_size'] / df['candle_range'].replace(0, np.nan)
+        
+        # Серии свечей
+        df['is_green'] = (df['close'] > df['open']).astype(int)
+        df['is_red'] = (df['close'] < df['open']).astype(int)
+        
+        df['green_streak'] = df['is_green'].groupby(
+            (df['is_green'] != df['is_green'].shift()).cumsum()
+        ).cumsum()
+        
+        df['red_streak'] = df['is_red'].groupby(
+            (df['is_red'] != df['is_red'].shift()).cumsum()
+        ).cumsum()
+        
+        # Паттерны свечей
+        df = self._detect_candle_patterns(df)
+        
+        return df
+    
+    def _detect_candle_patterns(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Определение свечных паттернов"""
+        
+        # Doji
+        df['is_doji'] = (
+            (df['body_to_range'] < 0.1) & 
+            (df['candle_range'] > 0)
+        ).astype(int)
+        
+        # Hammer
+        df['is_hammer'] = (
+            (df['lower_shadow'] > df['body_size'] * 2) &
+            (df['upper_shadow'] < df['body_size'] * 0.3)
+        ).astype(int)
+        
+        # Engulfing
+        prev_body = df['body_size'].shift(1)
+        df['is_engulfing'] = (
+            (df['body_size'] > prev_body * 1.5) &
+            (df['is_green'] != df['is_green'].shift(1))
+        ).astype(int)
+        
+        # Inside Bar
+        prev_high = df['high'].shift(1)
+        prev_low = df['low'].shift(1)
+        df['is_inside_bar'] = (
+            (df['high'] < prev_high) &
+            (df['low'] > prev_low)
+        ).astype(int)
+        
+        # Outside Bar
+        df['is_outside_bar'] = (
+            (df['high'] > prev_high) &
+            (df['low'] < prev_low)
+        ).astype(int)
+        
+        return df
+    
+    def _calculate_volume_features(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Расчет объемных признаков"""
+        
+        # Средний объем
+        df['avg_volume_20'] = df['volume'].rolling(window=20).mean()
+        
+        # Относительный объем
+        df['relative_volume'] = df['volume'] / df['avg_volume_20'].replace(0, np.nan)
+        
+        # Всплеск объема
+        df['volume_spike'] = (
+            df['relative_volume'] > self.config.VOLUME_THRESHOLD
+        ).astype(int)
+        
+        return df
+    
+    def _calculate_volatility_features(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Расчет волатильности"""
+        
+        # ATR
+        df['atr'] = ta.atr(
+            df['high'],
+            df['low'],
+            df['close'],
+            length=self.config.ATR_PERIOD
+        )
+        
+        # Изменение волатильности
+        df['volatility_change'] = df['atr'].pct_change() * 100
+        
+        return df
+    
+    def _calculate_technical_indicators(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Расчет технических индикаторов"""
+        
+        # EMA
+        for period in self.config.EMA_PERIODS:
+            df[f'ema_{period}'] = ta.ema(df['close'], length=period)
+        
+        # RSI
+        df['rsi'] = ta.rsi(df['close'], length=self.config.RSI_PERIOD)
+        
+        # MACD
+        macd = ta.macd(
+            df['close'],
+            fast=self.config.MACD_FAST,
+            slow=self.config.MACD_SLOW,
+            signal=self.config.MACD_SIGNAL
+        )
+        df['macd'] = macd[f'MACD_{self.config.MACD_FAST}_{self.config.MACD_SLOW}_{self.config.MACD_SIGNAL}']
+        df['macd_signal'] = macd[f'MACDs_{self.config.MACD_FAST}_{self.config.MACD_SLOW}_{self.config.MACD_SIGNAL}']
+        df['macd_hist'] = macd[f'MACDh_{self.config.MACD_FAST}_{self.config.MACD_SLOW}_{self.config.MACD_SIGNAL}']
+        
+        # Bollinger Bands
+        bb = ta.bbands(
+            df['close'],
+            length=self.config.BOLLINGER_PERIOD,
+            std=self.config.BOLLINGER_STD
+        )
+        df['bb_upper'] = bb[f'BBU_{self.config.BOLLINGER_PERIOD}_{self.config.BOLLINGER_STD}.0']
+        df['bb_middle'] = bb[f'BBM_{self.config.BOLLINGER_PERIOD}_{self.config.BOLLINGER_STD}.0']
+        df['bb_lower'] = bb[f'BBL_{self.config.BOLLINGER_PERIOD}_{self.config.BOLLINGER_STD}.0']
+        
+        # ADX
+        adx = ta.adx(
+            df['high'],
+            df['low'],
+            df['close'],
+            length=self.config.ADX_PERIOD
+        )
+        df['adx'] = adx[f'ADX_{self.config.ADX_PERIOD}']
+        
+        # VWAP
+        df['vwap'] = ta.vwap(df['high'], df['low'], df['close'], df['volume'])
+        
+        return df
+🔟 research/cross_asset_analyzer.py
+
+
+"""
+Cross Asset Analyzer - межрыночный анализ
+"""
+import pandas as pd
+import numpy as np
+from typing import Dict, List, Tuple
+from scipy.stats import pearsonr
+
+from database.connection import get_db
+from database.models import Candle, Feature
+from utils.logger import logger
+
+
+class CrossAssetAnalyzer:
+    """Анализатор межрыночных связей"""
+    
+    def __init__(self):
+        self.correlations = {}
+        self.leader_follower = {}
+    
+    def analyze_correlations(
+        self,
+        tickers: List[str],
+        timeframe: str = '15min'
+    ) -> Dict[str, Dict[str, float]]:
+        """
+        Анализ корреляций между активами
+        
+        Args:
+            tickers: Список тикеров
+            timeframe: Таймфрейм
+            
+        Returns:
+            Матрица корреляций
+        """
+        logger.info("Анализируем корреляции между активами...")
+        
+        # Загружаем данные
+        price_data = {}
+        
+        with get_db() as db:
+            for ticker in tickers:
+                candles = db.query(Candle).filter(
+                    Candle.ticker == ticker,
+                    Candle.timeframe == timeframe
+                ).order_by(Candle.timestamp).all()
+                
+                if candles:
+                    price_data[ticker] = pd.Series(
+                        [c.close for c in candles],
+                        index=[c.timestamp for c in candles]
+                    )
+        
+        # Рассчитываем корреляции
+        correlations = {}
+        
+        for ticker1 in tickers:
+            correlations[ticker1] = {}
+            
+            for ticker2 in tickers:
+                if ticker1 == ticker2:
+                    continue
+                
+                if ticker1 in price_data and ticker2 in price_data:
+                    # Выравниваем данные по времени
+                    common_idx = price_data[ticker1].index.intersection(
+                        price_data[ticker2].index
+                    )
+                    
+                    if len(common_idx) > 30:
+                        series1 = price_data[ticker1].loc[common_idx].pct_change()
+                        series2 = price_data[ticker2].loc[common_idx].pct_change()
+                        
+                        corr, _ = pearsonr(series1.dropna(), series2.dropna())
+                        correlations[ticker1][ticker2] = corr
+        
+        self.correlations = correlations
+        return correlations
+    
+    def find_leaders_followers(
+        self,
+        tickers: List[str],
+        max_lag: int = 4
+    ) -> Dict[str, List[Tuple[str, int, float]]]:
+        """
+        Найти акции-лидеры и акции-последователи
+        
+        Args:
+            tickers: Список тикеров
+            max_lag: Максимальная задержка (в свечах)
+            
+        Returns:
+            Словарь {лидер: [(последователь, задержка, корреляция)]}
+        """
+        logger.info("Ищем лидеров и последователей...")
+        
+        leader_follower = {}
+        
+        # Загружаем данные
+        price_data = {}
+        
+        with get_db() as db:
+            for ticker in tickers:
+                candles = db.query(Candle).filter(
+                    Candle.ticker == ticker
+                ).order_by(Candle.timestamp).all()
+                
+                if candles:
+                    price_data[ticker] = pd.Series(
+                        [c.close for c in candles],
+                        index=[c.timestamp for c in candles]
+                    ).pct_change()
+        
+        # Проверяем лаги
+        for leader in tickers:
+            followers = []
+            
+            for follower in tickers:
+                if leader == follower:
+                    continue
+                
+                if leader not in price_data or follower not in price_data:
+                    continue
+                
+                best_lag = 0
+                best_corr = 0
+                
+                for lag in range(1, max_lag + 1):
+                    # Сдвигаем последователя
+                    common_idx = price_data[leader].index.intersection(
+                        price_data[follower].index
+                    )
+                    
+                    if len(common_idx) < 30:
+                        continue
+                    
+                    leader_series = price_data[leader].loc[common_idx][:-lag]
+                    follower_series = price_data[follower].loc[common_idx][lag:]
+                    
+                    # Выравниваем индексы
+                    min_len = min(len(leader_series), len(follower_series))
+                    leader_series = leader_series.iloc[:min_len]
+                    follower_series = follower_series.iloc[:min_len]
+                    
+                    if len(leader_series) < 30:
+                        continue
+                    
+                    corr, p_value = pearsonr(
+                        leader_series.dropna(),
+                        follower_series.dropna()
+                    )
+                    
+                    if abs(corr) > abs(best_corr) and p_value < 0.05:
+                        best_corr = corr
+                        best_lag = lag
+                
+                if abs(best_corr) > 0.6:
+                    followers.append((follower, best_lag, best_corr))
+            
+            if followers:
+                leader_follower[leader] = sorted(
+                    followers,
+                    key=lambda x: abs(x[2]),
+                    reverse=True
+                )
+        
+        self.leader_follower = leader_follower
+        logger.info(f"Найдено {len(leader_follower)} акций-лидеров")
+        
+        return leader_follower
+    
+    def analyze_sector_strength(self) -> Dict[str, float]:
+        """
+        Анализ силы секторов (упрощенная версия)
+        
+        Returns:
+            Словарь {сектор: сила}
+        """
+        # TODO: Реализовать после получения данных о секторах из API
+        return {}
+    
+    def get_market_context(self, timestamp: pd.Timestamp) -> Dict:
+        """
+        Получить контекст рынка на момент времени
+        
+        Args:
+            timestamp: Временная метка
+            
+        Returns:
+            Контекст рынка
+        """
+        with get_db() as db:
+            from database.models import MarketContext
+            
+            context = db.query(MarketContext).filter(
+                MarketContext.timestamp <= timestamp
+            ).order_by(
+                MarketContext.timestamp.desc()
+            ).first()
+            
+            if context:
+                return {
+                    'imoex_change': context.imoex_change,
+                    'market_trend': context.market_trend,
+                    'market_volatility': context.market_volatility
+                }
+        
+        return {}
+Продолжение следует в следующем сообщении (код очень большой)...
+
+
+
+
+
+
+
+$0.18
+10,652 tok
+Продллжай
+
+
+
+
+
+
+Favicon for anthropic
+Claude Sonnet 4.5
+
+🚀 Продолжение - Research Engine
+
+1️⃣1️⃣ research/pattern_discovery.py
+
+
+"""
+Pattern Discovery Engine - поиск закономерностей
+"""
+import pandas as pd
+import numpy as np
+from typing import Dict, List, Tuple, Optional
+from itertools import product
+from concurrent.futures import ProcessPoolExecutor
+import json
+from tqdm import tqdm
+
+from database.connection import get_db
+from database.models import Candle, Feature, Pattern
+from config import config
+from utils.logger import logger
+
+
+class PatternDiscoveryEngine:
+    """Движок поиска закономерностей"""
+    
+    def __init__(self):
+        self.config = config
+        self.patterns_found = []
+    
+    def discover_patterns(
+        self,
+        ticker: str,
+        timeframe: str = '15min',
+        forward_periods: List[int] = [2, 4, 8, 16]
+    ) -> List[Dict]:
+        """
+        Поиск закономерностей для тикера
+        
+        Args:
+            ticker: Тикер
+            timeframe: Таймфрейм
+            forward_periods: Периоды для проверки будущего движения
+            
+        Returns:
+            Список найденных закономерностей
+        """
+        logger.info(f"Ищем закономерности для {ticker}...")
+        
+        # Загружаем данные с признаками
+        df = self._load_features(ticker, timeframe)
+        
+        if df.empty or len(df) < 200:
+            logger.warning(f"Недостаточно данных для {ticker}")
+            return []
+        
+        # Добавляем будущие изменения цены
+        for period in forward_periods:
+            df[f'future_return_{period}'] = df['close'].pct_change(period).shift(-period) * 100
+        
+        # Разделяем на train/test
+        split_idx = int(len(df) * self.config.TRAIN_TEST_SPLIT)
+        train_df = df.iloc[:split_idx].copy()
+        test_df = df.iloc[split_idx:].copy()
+        
+        logger.info(f"Train: {len(train_df)} свечей, Test: {len(test_df)} свечей")
+        
+        # Генерируем условия для поиска
+        conditions_list = self._generate_conditions()
+        
+        logger.info(f"Проверяем {len(conditions_list)} комбинаций условий...")
+        
+        patterns = []
+        
+        # Проверяем каждую комбинацию
+        for conditions in tqdm(conditions_list, desc=f"Поиск паттернов {ticker}"):
+            for forward_period in forward_periods:
+                pattern = self._test_pattern(
+                    train_df,
+                    test_df,
+                    conditions,
+                    forward_period,
+                    ticker,
+                    timeframe
+                )
+                
+                if pattern:
+                    patterns.append(pattern)
+        
+        logger.info(f"Найдено {len(patterns)} закономерностей для {ticker}")
+        return patterns
+    
+    def _load_features(self, ticker: str, timeframe: str) -> pd.DataFrame:
+        """Загрузить данные с признаками"""
+        with get_db() as db:
+            # Загружаем свечи
+            candles = db.query(Candle).filter(
+                Candle.ticker == ticker,
+                Candle.timeframe == timeframe
+            ).order_by(Candle.timestamp).all()
+            
+            if not candles:
+                return pd.DataFrame()
+            
+            df = pd.DataFrame([{
+                'timestamp': c.timestamp,
+                'open': c.open,
+                'high': c.high,
+                'low': c.low,
+                'close': c.close,
+                'volume': c.volume
+            } for c in candles])
+            
+            # Загружаем признаки
+            features = db.query(Feature).filter(
+                Feature.ticker == ticker
+            ).order_by(Feature.timestamp).all()
+            
+            if features:
+                features_df = pd.DataFrame([{
+                    'timestamp': f.timestamp,
+                    'price_change_1': f.price_change_1,
+                    'price_change_5': f.price_change_5,
+                    'relative_volume': f.relative_volume,
+                    'volume_spike': f.volume_spike,
+                    'ema_20': f.ema_20,
+                    'ema_50': f.ema_50,
+                    'ema_200': f.ema_200,
+                    'rsi': f.rsi,
+                    'macd': f.macd,
+                    'macd_signal': f.macd_signal,
+                    'adx': f.adx,
+                    'atr': f.atr,
+                    'body_to_range': f.body_to_range,
+                    'is_doji': f.is_doji,
+                    'is_hammer': f.is_hammer,
+                    'is_engulfing': f.is_engulfing,
+                    'green_streak': f.green_streak,
+                    'red_streak': f.red_streak
+                } for f in features])
+                
+                df = df.merge(features_df, on='timestamp', how='left')
+        
+        return df
+    
+    def _generate_conditions(self) -> List[Dict]:
+        """
+        Генерация условий для поиска
+        
+        Returns:
+            Список словарей с условиями
+        """
+        conditions_list = []
+        
+        # Volume conditions
+        volume_conditions = [
+            {'relative_volume': ('>', 1.5)},
+            {'relative_volume': ('>', 2.0)},
+            {'volume_spike': ('==', 1)},
+        ]
+        
+        # EMA conditions
+        ema_conditions = [
+            {'ema_20': ('>', 'ema_50')},
+            {'ema_50': ('>', 'ema_200')},
+            {'ema_20': ('>', 'ema_50'), 'ema_50': ('>', 'ema_200')},
+            {'ema_20': ('<', 'ema_50')},
+        ]
+        
+        # RSI conditions
+        rsi_conditions = [
+            {'rsi': ('>', 50), 'rsi': ('<', 70)},
+            {'rsi': ('>', 40), 'rsi': ('<', 60)},
+            {'rsi': ('<', 30)},  # Oversold
+            {'rsi': ('>', 70)},  # Overbought
+        ]
+        
+        # MACD conditions
+        macd_conditions = [
+            {'macd': ('>', 'macd_signal')},
+            {'macd': ('<', 'macd_signal')},
+        ]
+        
+        # Price momentum
+        momentum_conditions = [
+            {'price_change_5': ('>', 1.0)},
+            {'price_change_5': ('>', 2.0)},
+            {'price_change_5': ('<', -1.0)},
+            {'price_change_5': ('<', -2.0)},
+        ]
+        
+        # Candle patterns
+        candle_conditions = [
+            {'is_engulfing': ('==', 1)},
+            {'is_hammer': ('==', 1)},
+            {'is_doji': ('==', 1)},
+            {'green_streak': ('>=', 3)},
+            {'red_streak': ('>=', 3)},
+        ]
+        
+        # Комбинируем условия (простые комбинации)
+        all_condition_groups = [
+            volume_conditions,
+            ema_conditions,
+            rsi_conditions,
+            macd_conditions,
+            momentum_conditions,
+            candle_conditions
+        ]
+        
+        # Двойные комбинации
+        for i in range(len(all_condition_groups)):
+            for j in range(i, len(all_condition_groups)):
+                for cond1 in all_condition_groups[i]:
+                    for cond2 in all_condition_groups[j]:
+                        combined = {**cond1, **cond2}
+                        if combined not in conditions_list:
+                            conditions_list.append(combined)
+        
+        # Тройные комбинации (выборочно)
+        for vol_cond in volume_conditions[:2]:
+            for ema_cond in ema_conditions[:2]:
+                for rsi_cond in rsi_conditions[:2]:
+                    combined = {**vol_cond, **ema_cond, **rsi_cond}
+                    if combined not in conditions_list:
+                        conditions_list.append(combined)
+        
+        logger.info(f"Сгенерировано {len(conditions_list)} комбинаций условий")
+        return conditions_list
+    
+    def _test_pattern(
+        self,
+        train_df: pd.DataFrame,
+        test_df: pd.DataFrame,
+        conditions: Dict,
+        forward_period: int,
+        ticker: str,
+        timeframe: str
+    ) -> Optional[Dict]:
+        """
+        Тестирование паттерна
+        
+        Args:
+            train_df: Обучающие данные
+            test_df: Тестовые данные
+            conditions: Условия паттерна
+            forward_period: Период для проверки результата
+            ticker: Тикер
+            timeframe: Таймфрейм
+            
+        Returns:
+            Словарь с результатами или None
+        """
+        # Применяем условия к train
+        train_mask = self._apply_conditions(train_df, conditions)
+        train_matches = train_df[train_mask].copy()
+        
+        if len(train_matches) < self.config.MIN_PATTERN_OCCURRENCES:
+            return None
+        
+        # Анализируем результаты
+        future_col = f'future_return_{forward_period}'
+        train_returns = train_matches[future_col].dropna()
+        
+        if len(train_returns) < self.config.MIN_PATTERN_OCCURRENCES:
+            return None
+        
+        # Статистика на train
+        wins = (train_returns > 0).sum()
+        losses = (train_returns < 0).sum()
+        
+        if wins + losses == 0:
+            return None
+        
+        success_rate = (wins / (wins + losses)) * 100
+        
+        if success_rate < self.config.MIN_SUCCESS_RATE:
+            return None
+        
+        avg_profit = train_returns[train_returns > 0].mean() if wins > 0 else 0
+        avg_loss = abs(train_returns[train_returns < 0].mean()) if losses > 0 else 0
+        
+        if avg_loss == 0:
+            profit_factor = float('inf')
+        else:
+            profit_factor = (avg_profit * wins) / (avg_loss * losses)
+        
+        if profit_factor < self.config.MIN_PROFIT_FACTOR:
+            return None
+        
+        # Проверяем на test
+        test_mask = self._apply_conditions(test_df, conditions)
+        test_matches = test_df[test_mask].copy()
+        
+        if len(test_matches) < 10:  # Минимум для валидации
+            return None
+        
+        test_returns = test_matches[future_col].dropna()
+        
+        if len(test_returns) < 10:
+            return None
+        
+        test_wins = (test_returns > 0).sum()
+        test_losses = (test_returns < 0).sum()
+        
+        if test_wins + test_losses == 0:
+            return None
+        
+        test_success_rate = (test_wins / (test_wins + test_losses)) * 100
+        
+        # Проверяем, что паттерн работает и на test
+        if test_success_rate < self.config.MIN_SUCCESS_RATE * 0.9:  # 10% допуск
+            return None
+        
+        # Формируем результат
+        pattern = {
+            'ticker': ticker,
+            'timeframe': timeframe,
+            'conditions': conditions,
+            'forward_period': forward_period,
+            'train_occurrences': len(train_returns),
+            'train_success_rate': success_rate,
+            'train_avg_profit': avg_profit,
+            'train_avg_loss': avg_loss,
+            'train_profit_factor': profit_factor,
+            'test_occurrences': len(test_returns),
+            'test_success_rate': test_success_rate,
+            'test_avg_profit': test_returns[test_returns > 0].mean() if test_wins > 0 else 0,
+            'max_profit': train_returns.max(),
+            'max_loss': train_returns.min(),
+            'avg_holding_time': forward_period * 15  # для 15-минутных свечей
+        }
+        
+        return pattern
+    
+    def _apply_conditions(self, df: pd.DataFrame, conditions: Dict) -> pd.Series:
+        """
+        Применить условия к DataFrame
+        
+        Args:
+            df: DataFrame
+            conditions: Словарь условий
+            
+        Returns:
+            Boolean mask
+        """
+        mask = pd.Series([True] * len(df), index=df.index)
+        
+        for feature, condition in conditions.items():
+            if feature not in df.columns:
+                continue
+            
+            operator, value = condition
+            
+            # Если value - строка, это название другого столбца
+            if isinstance(value, str) and value in df.columns:
+                compare_with = df[value]
+            else:
+                compare_with = value
+            
+            if operator == '>':
+                mask &= (df[feature] > compare_with)
+            elif operator == '<':
+                mask &= (df[feature] < compare_with)
+            elif operator == '>=':
+                mask &= (df[feature] >= compare_with)
+            elif operator == '<=':
+                mask &= (df[feature] <= compare_with)
+            elif operator == '==':
+                mask &= (df[feature] == compare_with)
+            elif operator == '!=':
+                mask &= (df[feature] != compare_with)
+        
+        return mask
+    
+    def save_patterns(self, patterns: List[Dict]):
+        """
+        Сохранить найденные паттерны в БД
+        
+        Args:
+            patterns: Список паттернов
+        """
+        if not patterns:
+            return
+        
+        logger.info(f"Сохраняем {len(patterns)} паттернов...")
+        
+        with get_db() as db:
+            for p in patterns:
+                # Формируем название
+                name = self._generate_pattern_name(p['conditions'])
+                
+                pattern = Pattern(
+                    name=name,
+                    description=json.dumps(p['conditions'], ensure_ascii=False),
+                    conditions=p['conditions'],
+                    ticker=p['ticker'],
+                    timeframe=p['timeframe'],
+                    occurrences=p['train_occurrences'] + p['test_occurrences'],
+                    success_rate=p['test_success_rate'],
+                    avg_profit=p['test_avg_profit'],
+                    avg_loss=p['train_avg_loss'],
+                    profit_factor=p['train_profit_factor'],
+                    avg_holding_time=p['avg_holding_time'],
+                    max_profit=p['max_profit'],
+                    max_loss=p['max_loss'],
+                    win_count=int(p['test_occurrences'] * p['test_success_rate'] / 100),
+                    loss_count=int(p['test_occurrences'] * (100 - p['test_success_rate']) / 100),
+                    train_occurrences=p['train_occurrences'],
+                    test_occurrences=p['test_occurrences'],
+                    test_success_rate=p['test_success_rate']
+                )
+                
+                db.add(pattern)
+            
+            db.commit()
+        
+        logger.info("✅ Паттерны сохранены")
+    
+    def _generate_pattern_name(self, conditions: Dict) -> str:
+        """Генерация названия паттерна"""
+        parts = []
+        
+        for feature, condition in conditions.items():
+            operator, value = condition
+            
+            if isinstance(value, str):
+                parts.append(f"{feature}{operator}{value}")
+            else:
+                parts.append(f"{feature}{operator}{value:.2f}")
+        
+        name = " & ".join(parts[:3])  # Берем первые 3 условия
+        
+        if len(name) > 200:
+            name = name[:200] + "..."
+        
+        return name
+1️⃣2️⃣ research/research_runner.py
+
+
+"""
+Research Runner - запуск исследования
+"""
+import asyncio
+from datetime import datetime
+from typing import Dict, List
+import pandas as pd
+from tqdm import tqdm
+
+from database.connection import get_db
+from database.models import ResearchRun, Candle, Feature
+from data_collection.moex_client import MOEXClient
+from data_collection.data_loader import DataLoader
+from research.feature_engine import FeatureEngine
+from research.pattern_discovery import PatternDiscoveryEngine
+from research.cross_asset_analyzer import CrossAssetAnalyzer
+from config import config
+from utils.logger import logger
+
+
+class ResearchRunner:
+    """Основной класс для запуска исследований"""
+    
+    def __init__(self):
+        self.feature_engine = FeatureEngine()
+        self.pattern_engine = PatternDiscoveryEngine()
+        self.cross_asset_analyzer = CrossAssetAnalyzer()
+        self.stats = {}
+    
+    async def run_full_research(self) -> Dict:
+        """
+        Запустить полное исследование рынка
+        
+        Returns:
+            Статистика исследования
+        """
+        logger.info("🧠 Запуск полного исследования рынка...")
+        
+        # Создаем запись о запуске
+        research_run = self._create_research_run()
+        
+        try:
+            # Шаг 1: Загрузка данных
+            await self._step_load_data()
+            
+            # Шаг 2: Расчет признаков
+            await self._step_calculate_features()
+            
+            # Шаг 3: Межрыночный анализ
+            await self._step_cross_asset_analysis()
+            
+            # Шаг 4: Поиск закономерностей
+            await self._step_discover_patterns()
+            
+            # Завершаем
+            self._complete_research_run(research_run, 'completed')
+            
+            logger.info("✅ Исследование завершено успешно")
+            return self.stats
+            
+        except Exception as e:
+            logger.error(f"❌ Ошибка исследования: {e}")
+            self._complete_research_run(research_run, 'failed', str(e))
+            raise
+    
+    def _create_research_run(self) -> ResearchRun:
+        """Создать запись о запуске исследования"""
+        with get_db() as db:
+            run = ResearchRun(
+                started_at=datetime.utcnow(),
+                status='running',
+                config_used={
+                    'min_occurrences': config.MIN_PATTERN_OCCURRENCES,
+                    'min_success_rate': config.MIN_SUCCESS_RATE,
+                    'train_test_split': config.TRAIN_TEST_SPLIT
+                }
+            )
+            db.add(run)
+            db.commit()
+            db.refresh(run)
+            return run
+    
+    def _complete_research_run(
+        self,
+        run: ResearchRun,
+        status: str,
+        error: str = None
+    ):
+        """Завершить запись о запуске"""
+        with get_db() as db:
+            run = db.query(ResearchRun).filter(ResearchRun.id == run.id).first()
+            run.completed_at = datetime.utcnow()
+            run.status = status
+            run.tickers_analyzed = self.stats.get('tickers_analyzed', 0)
+            run.candles_analyzed = self.stats.get('candles_analyzed', 0)
+            run.patterns_found = self.stats.get('patterns_found', 0)
+            run.error_message = error
+            db.commit()
+    
+    async def _step_load_data(self):
+        """Шаг 1: Загрузка данных"""
+        logger.info("📊 Шаг 1/4: Загрузка данных...")
+        
+        with get_db() as db:
+            candle_count = db.query(Candle).count()
+        
+        if candle_count < 1000:
+            logger.info("Недостаточно данных. Загружаем с MOEX...")
+            loader = DataLoader()
+            load_stats = await loader.load_historical_data()
+            
+            self.stats['data_loaded'] = load_stats
+        else:
+            logger.info(f"В базе уже есть {candle_count} свечей")
+            self.stats['data_loaded'] = {'candles_loaded': candle_count}
+    
+    async def _step_calculate_features(self):
+        """Шаг 2: Расчет признаков"""
+        logger.info("🔢 Шаг 2/4: Расчет признаков...")
+        
+        with get_db() as db:
+            # Получаем список тикеров
+            tickers = db.query(Candle.ticker).distinct().all()
+            tickers = [t[0] for t in tickers]
+            
+            logger.info(f"Рассчитываем признаки для {len(tickers)} тикеров...")
+            
+            features_calculated = 0
+            
+            for ticker in tqdm(tickers, desc="Расчет признаков"):
+                try:
+                    # Загружаем свечи
+                    candles = db.query(Candle).filter(
+                        Candle.ticker == ticker
+                    ).order_by(Candle.timestamp).all()
+                    
+                    if len(candles) < 100:
+                        continue
+                    
+                    df = pd.DataFrame([{
+                        'timestamp': c.timestamp,
+                        'open': c.open,
+                        'high': c.high,
+                        'low': c.low,
+                        'close': c.close,
+                        'volume': c.volume,
+                        'candle_id': c.id
+                    } for c in candles])
+                    
+                    # Рассчитываем признаки
+                    df_features = self.feature_engine.calculate_features(df)
+                    
+                    # Сохраняем в БД
+                    for _, row in df_features.iterrows():
+                        if pd.isna(row['timestamp']):
+                            continue
+                        
+                        feature = Feature(
+                            candle_id=row.get('candle_id'),
+                            ticker=ticker,
+                            timestamp=row['timestamp'],
+                            price_change_1=row.get('price_change_1'),
+                            price_change_3=row.get('price_change_3'),
+                            price_change_5=row.get('price_change_5'),
+                            price_change_10=row.get('price_change_10'),
+                            price_change_15=row.get('price_change_15'),
+                            price_change_30=row.get('price_change_30'),
+                            price_change_60=row.get('price_change_60'),
+                            acceleration=row.get('acceleration'),
+                            distance_to_high=row.get('distance_to_high'),
+                            distance_to_low=row.get('distance_to_low'),
+                            body_size=row.get('body_size'),
+                            upper_shadow=row.get('upper_shadow'),
+                            lower_shadow=row.get('lower_shadow'),
+                            body_to_range=row.get('body_to_range'),
+                            green_streak=row.get('green_streak'),
+                            red_streak=row.get('red_streak'),
+                            is_doji=row.get('is_doji'),
+                            is_hammer=row.get('is_hammer'),
+                            is_engulfing=row.get('is_engulfing'),
+                            is_inside_bar=row.get('is_inside_bar'),
+                            is_outside_bar=row.get('is_outside_bar'),
+                            volume=row.get('volume'),
+                            avg_volume_20=row.get('avg_volume_20'),
+                            relative_volume=row.get('relative_volume'),
+                            volume_spike=row.get('volume_spike'),
+                            atr=row.get('atr'),
+                            candle_range=row.get('candle_range'),
+                            volatility_change=row.get('volatility_change'),
+                            ema_20=row.get('ema_20'),
+                            ema_50=row.get('ema_50'),
+                            ema_200=row.get('ema_200'),
+                            rsi=row.get('rsi'),
+                            macd=row.get('macd'),
+                            macd_signal=row.get('macd_signal'),
+                            macd_hist=row.get('macd_hist'),
+                            bb_upper=row.get('bb_upper'),
+                            bb_middle=row.get('bb_middle'),
+                            bb_lower=row.get('bb_lower'),
+                            adx=row.get('adx'),
+                            vwap=row.get('vwap')
+                        )
+                        db.add(feature)
+                    
+                    db.commit()
+                    features_calculated += len(df_features)
+                    
+                except Exception as e:
+                    logger.error(f"Ошибка расчета признаков для {ticker}: {e}")
+                    continue
+            
+            self.stats['features_calculated'] = features_calculated
+            logger.info(f"✅ Рассчитано {features_calculated} признаков")
+    
+    async def _step_cross_asset_analysis(self):
+        """Шаг 3: Межрыночный анализ"""
+        logger.info("🔗 Шаг 3/4: Межрыночный анализ...")
+        
+        with get_db() as db:
+            tickers = db.query(Candle.ticker).distinct().all()
+            tickers = [t[0] for t in tickers if t[0] != 'IMOEX'][:50]  # Топ-50
+        
+        # Анализируем корреляции
+        correlations = self.cross_asset_analyzer.analyze_correlations(tickers)
+        
+        # Ищем лидеров и последователей
+        leaders = self.cross_asset_analyzer.find_leaders_followers(tickers)
+        
+        self.stats['correlations_found'] = len(correlations)
+        self.stats['leaders_found'] = len(leaders)
+        
+        logger.info(f"✅ Найдено {len(leaders)} акций-лидеров")
+    
+    async def _step_discover_patterns(self):
+        """Шаг 4: Поиск закономерностей"""
+        logger.info("🔍 Шаг 4/4: Поиск закономерностей...")
+        
+        with get_db() as db:
+            tickers = db.query(Candle.ticker).distinct().all()
+            tickers = [t[0] for t in tickers if t[0] != 'IMOEX']
+        
+        all_patterns = []
+        
+        for ticker in tqdm(tickers, desc="Поиск паттернов"):
+            try:
+                patterns = self.pattern_engine.discover_patterns(ticker)
+                all_patterns.extend(patterns)
+            except Exception as e:
+                logger.error(f"Ошибка поиска паттернов для {ticker}: {e}")
+                continue
+        
+        # Сохраняем паттерны
+        self.pattern_engine.save_patterns(all_patterns)
+        
+        self.stats['patterns_found'] = len(all_patterns)
+        self.stats['tickers_analyzed'] = len(tickers)
+        
+        logger.info(f"✅ Найдено {len(all_patterns)} закономерностей")
+    
+    def get_top_patterns(self, limit: int = 20) -> List[Dict]:
+        """
+        Получить лучшие паттерны
+        
+        Args:
+            limit: Количество паттернов
+            
+        Returns:
+            Список паттернов
+        """
+        with get_db() as db:
+            from database.models import Pattern
+            
+            patterns = db.query(Pattern).filter(
+                Pattern.is_active == 1
+            ).order_by(
+                Pattern.success_rate.desc(),
+                Pattern.profit_factor.desc()
+            ).limit(limit).all()
+            
+            return [{
+                'id': p.id,
+                'name': p.name,
+                'ticker': p.ticker,
+                'success_rate': p.success_rate,
+                'occurrences': p.occurrences,
+                'avg_profit': p.avg_profit,
+                'profit_factor': p.profit_factor,
+                'avg_holding_time': p.avg_holding_time,
+                'conditions': p.conditions
+            } for p in patterns]
+1️⃣3️⃣ bot/keyboards.py
+
+
+"""
+Клавиатуры Telegram бота
+"""
+from aiogram.types import ReplyKeyboardMarkup, KeyboardButton, InlineKeyboardMarkup, InlineKeyboardButton
+
+
+def get_main_menu() -> ReplyKeyboardMarkup:
+    """Главное меню"""
+    keyboard = ReplyKeyboardMarkup(
+        keyboard=[
+            [
+                KeyboardButton(text="🧠 Исследовать рынок"),
+                KeyboardButton(text="📊 Статистика")
+            ],
+            [
+                KeyboardButton(text="🏆 Лучшие паттерны"),
+                KeyboardButton(text="📋 История")
+            ],
+            [
+                KeyboardButton(text="⚙️ Настройки"),
+                KeyboardButton(text="ℹ️ О проекте")
+            ]
+        ],
+        resize_keyboard=True
+    )
+    return keyboard
+
+
+def get_pattern_details_keyboard(pattern_id: int) -> InlineKeyboardMarkup:
+    """Клавиатура для деталей паттерна"""
+    keyboard = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="📈 Применить к акции",
+                    callback_data=f"apply_pattern_{pattern_id}"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="❌ Деактивировать",
+                    callback_data=f"disable_pattern_{pattern_id}"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="◀️ Назад",
+                    callback_data="back_to_patterns"
+                )
+            ]
+        ]
+    )
+    return keyboard
