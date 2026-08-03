@@ -1,0 +1,753 @@
+Создаю полноценное исследовательское ядро для поиска закономерностей на рынке MOEX.
+
+📁 Структура проекта
+
+
+Invest-AI/
+├── .env.example
+├── .gitignore
+├── requirements.txt
+├── README.md
+├── config.py
+├── main.py
+├── database/
+│   ├── __init__.py
+│   ├── models.py
+│   └── connection.py
+├── data_collection/
+│   ├── __init__.py
+│   ├── moex_client.py
+│   └── data_loader.py
+├── research/
+│   ├── __init__.py
+│   ├── feature_engine.py
+│   ├── pattern_discovery.py
+│   ├── cross_asset_analyzer.py
+│   └── research_runner.py
+├── bot/
+│   ├── __init__.py
+│   ├── handlers.py
+│   ├── keyboards.py
+│   └── messages.py
+└── utils/
+    ├── __init__.py
+    ├── logger.py
+    └── cache.py
+📝 Код проекта
+
+1️⃣ .env.example
+
+
+# Telegram Bot
+TELEGRAM_BOT_TOKEN=your_telegram_bot_token_here
+
+# Database
+DATABASE_URL=sqlite:///invest_ai.db
+# Или для PostgreSQL:
+# DATABASE_URL=postgresql://user:password@localhost:5432/invest_ai
+
+# MOEX API
+MOEX_BASE_URL=https://iss.moex.com/iss
+
+# Research Settings
+MIN_PATTERN_OCCURRENCES=100
+TRAIN_TEST_SPLIT=0.7
+MIN_PROFIT_FACTOR=1.5
+2️⃣ .gitignore
+
+
+# Environment
+.env
+*.env
+venv/
+env/
+ENV/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# Database
+*.db
+*.sqlite
+*.sqlite3
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Logs
+logs/
+*.log
+
+# Cache
+.cache/
+*.cache
+
+# OS
+.DS_Store
+Thumbs.db
+3️⃣ requirements.txt
+
+
+# Core
+python-dotenv==1.0.0
+asyncio==3.4.3
+aiohttp==3.9.1
+
+# Telegram Bot
+aiogram==3.3.0
+
+# Database
+sqlalchemy==2.0.25
+alembic==1.13.1
+psycopg2-binary==2.9.9
+
+# Data Processing
+pandas==2.1.4
+numpy==1.26.2
+polars==0.20.3
+
+# Technical Analysis
+ta==0.11.0
+pandas-ta==0.3.14b0
+
+# Performance
+numba==0.58.1
+joblib==1.3.2
+
+# Utilities
+python-dateutil==2.8.2
+tqdm==4.66.1
+4️⃣ config.py
+
+
+"""
+Конфигурация проекта INVEST AI
+"""
+import os
+from dotenv import load_dotenv
+
+load_dotenv()
+
+
+class Config:
+    """Основная конфигурация"""
+    
+    # Telegram
+    TELEGRAM_BOT_TOKEN = os.getenv('TELEGRAM_BOT_TOKEN')
+    
+    # Database
+    DATABASE_URL = os.getenv('DATABASE_URL', 'sqlite:///invest_ai.db')
+    
+    # MOEX API
+    MOEX_BASE_URL = os.getenv('MOEX_BASE_URL', 'https://iss.moex.com/iss')
+    
+    # Research Settings
+    MIN_PATTERN_OCCURRENCES = int(os.getenv('MIN_PATTERN_OCCURRENCES', 100))
+    TRAIN_TEST_SPLIT = float(os.getenv('TRAIN_TEST_SPLIT', 0.7))
+    MIN_PROFIT_FACTOR = float(os.getenv('MIN_PROFIT_FACTOR', 1.5))
+    
+    # Timeframes
+    TIMEFRAMES = ['1min', '5min', '15min', '1h', '1day']
+    DEFAULT_TIMEFRAME = '15min'
+    
+    # Technical Indicators
+    EMA_PERIODS = [20, 50, 200]
+    RSI_PERIOD = 14
+    MACD_FAST = 12
+    MACD_SLOW = 26
+    MACD_SIGNAL = 9
+    ATR_PERIOD = 14
+    BOLLINGER_PERIOD = 20
+    BOLLINGER_STD = 2
+    ADX_PERIOD = 14
+    
+    # Volume Analysis
+    VOLUME_PERIODS = [1, 3, 5, 10, 15, 30, 60]
+    VOLUME_THRESHOLD = 2.0  # Всплеск объема
+    
+    # Price Change Periods
+    PRICE_CHANGE_PERIODS = [1, 3, 5, 10, 15, 30, 60]
+    
+    # Pattern Discovery
+    MIN_SUCCESS_RATE = 65.0  # Минимальный процент успеха
+    MIN_RISK_REWARD = 1.5
+    
+    # Performance
+    MAX_WORKERS = 4
+    CACHE_TTL = 3600  # 1 час
+    
+    # Logging
+    LOG_LEVEL = os.getenv('LOG_LEVEL', 'INFO')
+    LOG_FILE = 'logs/invest_ai.log'
+
+
+class Messages:
+    """Текстовые сообщения для бота"""
+    
+    WELCOME = """
+🤖 <b>INVEST AI — AI Research Engine</b>
+
+Добро пожаловать! Я помогу вам находить закономерности на рынке MOEX.
+
+Используйте меню ниже для начала работы.
+"""
+    
+    RESEARCH_STARTED = """
+🧠 <b>Исследование запущено</b>
+
+Анализирую исторические данные рынка...
+Это может занять несколько минут.
+"""
+    
+    NO_DATA = """
+⚠️ <b>Нет данных для анализа</b>
+
+Сначала необходимо загрузить исторические данные.
+"""
+
+
+config = Config()
+messages = Messages()
+5️⃣ database/models.py
+
+
+"""
+Модели базы данных
+"""
+from datetime import datetime
+from sqlalchemy import Column, Integer, String, Float, DateTime, Text, JSON, Index
+from sqlalchemy.ext.declarative import declarative_base
+
+Base = declarative_base()
+
+
+class Candle(Base):
+    """Свечи"""
+    __tablename__ = 'candles'
+    
+    id = Column(Integer, primary_key=True)
+    ticker = Column(String(20), nullable=False, index=True)
+    timeframe = Column(String(10), nullable=False)
+    timestamp = Column(DateTime, nullable=False, index=True)
+    
+    open = Column(Float, nullable=False)
+    high = Column(Float, nullable=False)
+    low = Column(Float, nullable=False)
+    close = Column(Float, nullable=False)
+    volume = Column(Float, nullable=False)
+    
+    created_at = Column(DateTime, default=datetime.utcnow)
+    
+    __table_args__ = (
+        Index('idx_ticker_timeframe_timestamp', 'ticker', 'timeframe', 'timestamp'),
+    )
+
+
+class Feature(Base):
+    """Признаки для каждой свечи"""
+    __tablename__ = 'features'
+    
+    id = Column(Integer, primary_key=True)
+    candle_id = Column(Integer, nullable=False, index=True)
+    ticker = Column(String(20), nullable=False, index=True)
+    timestamp = Column(DateTime, nullable=False)
+    
+    # Price Features
+    price_change_1 = Column(Float)
+    price_change_3 = Column(Float)
+    price_change_5 = Column(Float)
+    price_change_10 = Column(Float)
+    price_change_15 = Column(Float)
+    price_change_30 = Column(Float)
+    price_change_60 = Column(Float)
+    
+    acceleration = Column(Float)
+    distance_to_high = Column(Float)
+    distance_to_low = Column(Float)
+    
+    # Candle Features
+    body_size = Column(Float)
+    upper_shadow = Column(Float)
+    lower_shadow = Column(Float)
+    body_to_range = Column(Float)
+    
+    green_streak = Column(Integer)
+    red_streak = Column(Integer)
+    
+    is_doji = Column(Integer, default=0)
+    is_hammer = Column(Integer, default=0)
+    is_engulfing = Column(Integer, default=0)
+    is_inside_bar = Column(Integer, default=0)
+    is_outside_bar = Column(Integer, default=0)
+    
+    # Volume Features
+    volume = Column(Float)
+    avg_volume_20 = Column(Float)
+    relative_volume = Column(Float)
+    volume_spike = Column(Integer, default=0)
+    
+    # Volatility Features
+    atr = Column(Float)
+    candle_range = Column(Float)
+    volatility_change = Column(Float)
+    
+    # Technical Indicators
+    ema_20 = Column(Float)
+    ema_50 = Column(Float)
+    ema_200 = Column(Float)
+    rsi = Column(Float)
+    macd = Column(Float)
+    macd_signal = Column(Float)
+    macd_hist = Column(Float)
+    bb_upper = Column(Float)
+    bb_middle = Column(Float)
+    bb_lower = Column(Float)
+    adx = Column(Float)
+    vwap = Column(Float)
+    
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class Pattern(Base):
+    """Найденные закономерности"""
+    __tablename__ = 'patterns'
+    
+    id = Column(Integer, primary_key=True)
+    name = Column(String(255), nullable=False)
+    description = Column(Text)
+    conditions = Column(JSON, nullable=False)
+    
+    ticker = Column(String(20), index=True)
+    timeframe = Column(String(10))
+    
+    # Statistics
+    occurrences = Column(Integer, nullable=False)
+    success_rate = Column(Float, nullable=False)
+    avg_profit = Column(Float, nullable=False)
+    avg_loss = Column(Float, nullable=False)
+    profit_factor = Column(Float, nullable=False)
+    avg_holding_time = Column(Integer)  # minutes
+    
+    max_profit = Column(Float)
+    max_loss = Column(Float)
+    win_count = Column(Integer)
+    loss_count = Column(Integer)
+    
+    # Validation
+    train_occurrences = Column(Integer)
+    test_occurrences = Column(Integer)
+    test_success_rate = Column(Float)
+    
+    is_active = Column(Integer, default=1)
+    
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    
+    __table_args__ = (
+        Index('idx_success_rate', 'success_rate'),
+        Index('idx_profit_factor', 'profit_factor'),
+    )
+
+
+class MarketContext(Base):
+    """Контекст рынка для межрыночного анализа"""
+    __tablename__ = 'market_context'
+    
+    id = Column(Integer, primary_key=True)
+    timestamp = Column(DateTime, nullable=False, index=True)
+    
+    # Index
+    imoex_price = Column(Float)
+    imoex_change = Column(Float)
+    imoex_volume = Column(Float)
+    
+    # Market State
+    market_trend = Column(String(20))  # up, down, flat
+    market_volatility = Column(Float)
+    
+    # Sector Data (JSON)
+    sector_performance = Column(JSON)
+    
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class ResearchRun(Base):
+    """История запусков исследований"""
+    __tablename__ = 'research_runs'
+    
+    id = Column(Integer, primary_key=True)
+    started_at = Column(DateTime, nullable=False)
+    completed_at = Column(DateTime)
+    
+    tickers_analyzed = Column(Integer)
+    candles_analyzed = Column(Integer)
+    patterns_found = Column(Integer)
+    
+    status = Column(String(20))  # running, completed, failed
+    error_message = Column(Text)
+    
+    config_used = Column(JSON)
+6️⃣ database/connection.py
+
+
+"""
+Подключение к базе данных
+"""
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker, Session
+from contextlib import contextmanager
+from config import config
+from .models import Base
+
+
+# Создаем engine
+engine = create_engine(
+    config.DATABASE_URL,
+    echo=False,
+    pool_pre_ping=True
+)
+
+# Session factory
+SessionLocal = sessionmaker(
+    autocommit=False,
+    autoflush=False,
+    bind=engine
+)
+
+
+def init_db():
+    """Инициализация базы данных"""
+    Base.metadata.create_all(bind=engine)
+    print("✅ База данных инициализирована")
+
+
+@contextmanager
+def get_db() -> Session:
+    """Получить сессию БД"""
+    db = SessionLocal()
+    try:
+        yield db
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+def get_db_session() -> Session:
+    """Получить сессию БД (без context manager)"""
+    return SessionLocal()
+7️⃣ data_collection/moex_client.py
+
+
+"""
+Клиент для работы с MOEX ISS API
+"""
+import aiohttp
+import asyncio
+from datetime import datetime, timedelta
+from typing import List, Dict, Optional
+import pandas as pd
+from config import config
+from utils.logger import logger
+
+
+class MOEXClient:
+    """Клиент для MOEX ISS API"""
+    
+    def __init__(self):
+        self.base_url = config.MOEX_BASE_URL
+        self.session: Optional[aiohttp.ClientSession] = None
+    
+    async def __aenter__(self):
+        self.session = aiohttp.ClientSession()
+        return self
+    
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        if self.session:
+            await self.session.close()
+    
+    async def get_liquid_stocks(self, limit: int = 100) -> List[str]:
+        """
+        Получить список ликвидных акций IMOEX
+        
+        Args:
+            limit: Количество акций
+            
+        Returns:
+            Список тикеров
+        """
+        url = f"{self.base_url}/engines/stock/markets/shares/boards/TQBR/securities.json"
+        
+        try:
+            async with self.session.get(url) as response:
+                data = await response.json()
+                
+                securities = data['securities']['data']
+                columns = data['securities']['columns']
+                
+                df = pd.DataFrame(securities, columns=columns)
+                
+                # Фильтруем по объему и статусу
+                df = df[df['BOARDID'] == 'TQBR']
+                df = df[df['PREVLEGALCLOSEPRICE'].notna()]
+                
+                # Сортируем по объему
+                df['VOLTODAY'] = pd.to_numeric(df['VOLTODAY'], errors='coerce')
+                df = df.sort_values('VOLTODAY', ascending=False)
+                
+                tickers = df['SECID'].head(limit).tolist()
+                
+                logger.info(f"Получено {len(tickers)} ликвидных акций")
+                return tickers
+                
+        except Exception as e:
+            logger.error(f"Ошибка получения списка акций: {e}")
+            return []
+    
+    async def get_candles(
+        self,
+        ticker: str,
+        interval: int = 15,
+        start_date: Optional[datetime] = None,
+        end_date: Optional[datetime] = None
+    ) -> pd.DataFrame:
+        """
+        Получить свечи для тикера
+        
+        Args:
+            ticker: Тикер
+            interval: Интервал в минутах (1, 10, 60, 24, 7, 31, 4)
+            start_date: Начальная дата
+            end_date: Конечная дата
+            
+        Returns:
+            DataFrame со свечами
+        """
+        if start_date is None:
+            start_date = datetime.now() - timedelta(days=365 * 2)
+        
+        if end_date is None:
+            end_date = datetime.now()
+        
+        url = f"{self.base_url}/engines/stock/markets/shares/securities/{ticker}/candles.json"
+        
+        params = {
+            'from': start_date.strftime('%Y-%m-%d'),
+            'till': end_date.strftime('%Y-%m-%d'),
+            'interval': interval
+        }
+        
+        try:
+            all_candles = []
+            start = 0
+            
+            while True:
+                params['start'] = start
+                
+                async with self.session.get(url, params=params) as response:
+                    data = await response.json()
+                    
+                    if 'candles' not in data:
+                        break
+                    
+                    candles = data['candles']['data']
+                    columns = data['candles']['columns']
+                    
+                    if not candles:
+                        break
+                    
+                    all_candles.extend(candles)
+                    start += len(candles)
+                    
+                    # MOEX возвращает максимум 500 свечей за раз
+                    if len(candles) < 500:
+                        break
+                    
+                    await asyncio.sleep(0.1)  # Rate limiting
+            
+            if not all_candles:
+                return pd.DataFrame()
+            
+            df = pd.DataFrame(all_candles, columns=columns)
+            
+            # Преобразуем типы
+            df['begin'] = pd.to_datetime(df['begin'])
+            df['open'] = pd.to_numeric(df['open'])
+            df['close'] = pd.to_numeric(df['close'])
+            df['high'] = pd.to_numeric(df['high'])
+            df['low'] = pd.to_numeric(df['low'])
+            df['volume'] = pd.to_numeric(df['volume'])
+            
+            df = df.rename(columns={'begin': 'timestamp'})
+            df = df.sort_values('timestamp')
+            
+            logger.info(f"Получено {len(df)} свечей для {ticker}")
+            return df
+            
+        except Exception as e:
+            logger.error(f"Ошибка получения свечей для {ticker}: {e}")
+            return pd.DataFrame()
+    
+    async def get_index_data(
+        self,
+        start_date: Optional[datetime] = None,
+        end_date: Optional[datetime] = None
+    ) -> pd.DataFrame:
+        """
+        Получить данные индекса IMOEX
+        
+        Args:
+            start_date: Начальная дата
+            end_date: Конечная дата
+            
+        Returns:
+            DataFrame с данными индекса
+        """
+        return await self.get_candles('IMOEX', interval=15, start_date=start_date, end_date=end_date)
+8️⃣ data_collection/data_loader.py
+
+
+"""
+Загрузка данных в базу
+"""
+import asyncio
+from typing import List
+import pandas as pd
+from datetime import datetime
+from tqdm import tqdm
+
+from database.connection import get_db
+from database.models import Candle, MarketContext
+from data_collection.moex_client import MOEXClient
+from utils.logger import logger
+
+
+class DataLoader:
+    """Загрузчик данных"""
+    
+    def __init__(self):
+        self.client = None
+    
+    async def load_historical_data(
+        self,
+        tickers: List[str] = None,
+        interval: int = 15
+    ) -> Dict[str, int]:
+        """
+        Загрузить исторические данные
+        
+        Args:
+            tickers: Список тикеров (если None, загружает топ-100)
+            interval: Интервал свечей
+            
+        Returns:
+            Статистика загрузки
+        """
+        stats = {
+            'tickers_processed': 0,
+            'candles_loaded': 0,
+            'errors': 0
+        }
+        
+        async with MOEXClient() as client:
+            self.client = client
+            
+            # Получаем список тикеров
+            if tickers is None:
+                tickers = await client.get_liquid_stocks(100)
+            
+            logger.info(f"Начинаем загрузку данных для {len(tickers)} тикеров")
+            
+            # Загружаем данные индекса
+            await self._load_index_data(interval)
+            
+            # Загружаем данные акций
+            for ticker in tqdm(tickers, desc="Загрузка данных"):
+                try:
+                    candles_count = await self._load_ticker_data(ticker, interval)
+                    stats['candles_loaded'] += candles_count
+                    stats['tickers_processed'] += 1
+                    
+                    await asyncio.sleep(0.1)  # Rate limiting
+                    
+                except Exception as e:
+                    logger.error(f"Ошибка загрузки {ticker}: {e}")
+                    stats['errors'] += 1
+            
+            logger.info(f"Загрузка завершена: {stats}")
+            return stats
+    
+    async def _load_ticker_data(self, ticker: str, interval: int) -> int:
+        """Загрузить данные одного тикера"""
+        df = await self.client.get_candles(ticker, interval=interval)
+        
+        if df.empty:
+            return 0
+        
+        # Сохраняем в БД
+        with get_db() as db:
+            for _, row in df.iterrows():
+                candle = Candle(
+                    ticker=ticker,
+                    timeframe=f"{interval}min",
+                    timestamp=row['timestamp'],
+                    open=row['open'],
+                    high=row['high'],
+                    low=row['low'],
+                    close=row['close'],
+                    volume=row['volume']
+                )
+                db.add(candle)
+            
+            db.commit()
+        
+        return len(df)
+    
+    async def _load_index_data(self, interval: int):
+        """Загрузить данные индекса IMOEX"""
+        logger.info("Загружаем данные индекса IMOEX...")
+        
+        df = await self.client.get_index_data()
+        
+        if df.empty:
+            logger.warning("Не удалось загрузить данные индекса")
+            return
+        
+        with get_db() as db:
+            for _, row in df.iterrows():
+                # Сохраняем как свечу
+                candle = Candle(
+                    ticker='IMOEX',
+                    timeframe=f"{interval}min",
+                    timestamp=row['timestamp'],
+                    open=row['open'],
+                    high=row['high'],
+                    low=row['low'],
+                    close=row['close'],
+                    volume=row['volume']
+                )
+                db.add(candle)
+                
+                # Сохраняем контекст рынка
+                price_change = ((row['close'] - row['open']) / row['open']) * 100
+                
+                context = MarketContext(
+                    timestamp=row['timestamp'],
+                    imoex_price=row['close'],
+                    imoex_change=price_change,
+                    imoex_volume=row['volume']
+                )
+                db.add(context)
+            
+            db.commit()
+        
+        logger.info(f"Загружено {len(df)} свечей индекса IMOEX")
