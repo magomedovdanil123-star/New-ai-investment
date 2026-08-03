@@ -8,6 +8,18 @@ import {
   type IndexQuote,
   type StockQuote,
 } from "./moex";
+import {
+  analyzeCorrelations,
+  analyzeLeaders,
+  defaultResearchTickers,
+  getCachedPatterns,
+  latestFeatures,
+  runResearch,
+  type FeatureRow,
+  type LeaderResult,
+  type PatternResult,
+  type ResearchResult,
+} from "./research";
 
 const TELEGRAM_API = "https://api.telegram.org";
 const POLL_TIMEOUT_SECONDS = 25;
@@ -103,6 +115,112 @@ function formatCandles(ticker: string, candles: Candle[]): string {
   ].join("\n");
 }
 
+function formatFeatureValue(value: number | null, digits = 2): string {
+  return value === null ? "нет данных" : formatNumber(value, digits);
+}
+
+function formatFeatures(ticker: string, features: FeatureRow): string {
+  return [
+    `<b>Признаки ${escapeHtml(ticker)}</b>`,
+    "",
+    `Цена: <b>${formatNumber(features.close, 4)} ₽</b>`,
+    `Изменение 1/5 дней: ${formatSigned(features.priceChange1 ?? 0)}% / ${formatSigned(features.priceChange5 ?? 0)}%`,
+    `EMA 20/50/200: ${formatFeatureValue(features.ema20, 4)} / ${formatFeatureValue(features.ema50, 4)} / ${formatFeatureValue(features.ema200, 4)}`,
+    `RSI: ${formatFeatureValue(features.rsi)} · ADX: ${formatFeatureValue(features.adx)}`,
+    `MACD: ${formatFeatureValue(features.macd, 4)} · сигнал: ${formatFeatureValue(features.macdSignal, 4)}`,
+    `Bollinger: ${formatFeatureValue(features.bollingerLower, 4)} — ${formatFeatureValue(features.bollingerUpper, 4)}`,
+    `ATR: ${formatFeatureValue(features.atr, 4)} · VWAP: ${formatFeatureValue(features.vwap, 4)}`,
+    `Объём: ${formatFeatureValue(features.relativeVolume)}x среднего${features.volumeSpike ? " · всплеск" : ""}`,
+    `Свеча: ${[
+      features.isDoji ? "Doji" : null,
+      features.isHammer ? "Hammer" : null,
+      features.isEngulfing ? "Engulfing" : null,
+      features.isInsideBar ? "Inside Bar" : null,
+      features.isOutsideBar ? "Outside Bar" : null,
+    ].filter(Boolean).join(", ") || "обычная"}`,
+    "",
+    "<i>Признаки рассчитаны по дневным свечам MOEX. Это не торговый сигнал.</i>",
+  ].join("\n");
+}
+
+function formatPattern(pattern: PatternResult, index: number): string {
+  return [
+    `${index + 1}. <b>${escapeHtml(pattern.ticker)}</b>: ${escapeHtml(pattern.condition)}`,
+    `Горизонт: ${pattern.forwardDays} дн. · срабатываний: ${pattern.occurrences}`,
+    `Train: ${formatNumber(pattern.successRate)}% · Test: <b>${formatNumber(pattern.testSuccessRate)}%</b>`,
+    `Profit factor: ${formatNumber(pattern.profitFactor)} · средняя прибыль: ${formatSigned(pattern.averageProfit)}%`,
+  ].join("\n");
+}
+
+function formatPatterns(patterns: PatternResult[], ticker?: string): string {
+  if (!patterns.length) {
+    return `Паттерны${ticker ? ` для ${escapeHtml(ticker)}` : ""} не найдены.\nЗапустите <code>/research ${ticker ?? "SBER"}</code> и убедитесь, что есть минимум 120 дневных свечей.`;
+  }
+  return [
+    `<b>Лучшие исторические паттерны${ticker ? ` · ${escapeHtml(ticker)}` : ""}</b>`,
+    "",
+    ...patterns.slice(0, 8).flatMap((pattern, index) => [formatPattern(pattern, index), ""]),
+    "<i>Показана проверка на отложенной тестовой выборке. История не гарантирует будущий результат.</i>",
+  ].join("\n");
+}
+
+function formatCorrelations(base: string, results: Array<{ ticker: string; correlation: number; observations: number }>): string {
+  if (!results.length) return `Недостаточно общих исторических данных для корреляции с ${escapeHtml(base)}.`;
+  return [
+    `<b>Корреляции доходностей · база ${escapeHtml(base)}</b>`,
+    "",
+    ...results.slice(0, 10).map(
+      (item, index) =>
+        `${index + 1}. <b>${escapeHtml(item.ticker)}</b>: ${formatSigned(item.correlation)} ` +
+        `(${item.observations} общих дней)`,
+    ),
+    "",
+    "<i>Корреляция не означает причинно-следственную связь.</i>",
+  ].join("\n");
+}
+
+function formatLeaders(results: LeaderResult[]): string {
+  if (!results.length) return "Устойчивые связи лидер-последователь не найдены.";
+  return [
+    "<b>Лидеры и последователи</b>",
+    "",
+    ...results.slice(0, 10).map(
+      (item, index) =>
+        `${index + 1}. <b>${escapeHtml(item.leader)}</b> → ${escapeHtml(item.follower)} ` +
+        `через ${item.lagDays} дн.: ${formatSigned(item.correlation)}`,
+    ),
+    "",
+    "<i>Связи рассчитаны по дневным доходностям и не являются прогнозом.</i>",
+  ].join("\n");
+}
+
+async function runResearchForTickers(tickers: string[], chatId: number, token: string): Promise<void> {
+  await sendMessage(
+    token,
+    chatId,
+    `<b>Исследование запущено</b>\n\nАнализирую ${tickers.map(escapeHtml).join(", ")} по дневным данным MOEX.\nЭто может занять до минуты.`,
+  );
+  const results: ResearchResult[] = [];
+  for (const ticker of tickers) {
+    results.push(await runResearch(ticker));
+  }
+  await sendMessage(
+    token,
+    chatId,
+    [
+      "<b>Исследование завершено</b>",
+      "",
+      ...results.map(
+        (result) =>
+          `${escapeHtml(result.ticker)}: ${result.candles} свечей, ${result.patterns.length} устойчивых паттернов`,
+      ),
+      "",
+      `Посмотреть результаты: <code>/patterns${tickers.length === 1 ? ` ${escapeHtml(tickers[0])}` : ""}</code>`,
+      "<i>Результаты основаны на истории и не являются инвестиционной рекомендацией.</i>",
+    ].join("\n"),
+  );
+}
+
 function helpMessage(): string {
   return [
     "<b>IMOEX Bot</b>",
@@ -115,6 +233,11 @@ function helpMessage(): string {
     "/top — 10 акций по обороту",
     "/candles SBER — последние 5 дневных свечей",
     "/candles IMOEX 10 — история индекса за 10 дней",
+    "/features SBER — технические признаки и свечные паттерны",
+    "/research SBER — поиск исторических закономерностей",
+    "/patterns SBER — лучшие найденные паттерны",
+    "/correlation SBER GAZP LKOH — корреляции доходностей",
+    "/leaders SBER GAZP LKOH — поиск лидеров и последователей",
     "/help — эта справка",
     "",
     "<i>Информация носит справочный характер и не является инвестиционной рекомендацией.</i>",
@@ -197,6 +320,46 @@ async function handleMessage(token: string, message: TelegramMessage): Promise<v
         return;
       }
       await sendMessage(token, message.chat.id, formatCandles(ticker, candles));
+      return;
+    }
+
+    if (command === "/features") {
+      const ticker = args[0]?.toUpperCase();
+      if (!ticker || !/^[A-Z0-9.-]{1,12}$/.test(ticker)) {
+        await sendMessage(token, message.chat.id, "Формат: <code>/features SBER</code>");
+        return;
+      }
+      if (!latestFeatures(ticker)) await runResearch(ticker);
+      const features = latestFeatures(ticker);
+      if (!features) throw new Error(`Не удалось рассчитать признаки для ${ticker}`);
+      await sendMessage(token, message.chat.id, formatFeatures(ticker, features));
+      return;
+    }
+
+    if (command === "/research") {
+      const requested = args.map((arg) => arg.toUpperCase()).filter((arg) => /^[A-Z0-9.-]{1,12}$/.test(arg));
+      const tickers = requested.length ? requested.slice(0, 5) : await defaultResearchTickers(3);
+      await runResearchForTickers(tickers, message.chat.id, token);
+      return;
+    }
+
+    if (command === "/patterns") {
+      const ticker = args[0]?.toUpperCase();
+      await sendMessage(token, message.chat.id, formatPatterns(getCachedPatterns(ticker), ticker));
+      return;
+    }
+
+    if (command === "/correlation" || command === "/corr") {
+      const requested = args.map((arg) => arg.toUpperCase()).filter((arg) => /^[A-Z0-9.-]{1,12}$/.test(arg));
+      const tickers = requested.length >= 2 ? requested.slice(0, 8) : ["SBER", "GAZP", "LKOH", "YDEX", "ROSN"];
+      await sendMessage(token, message.chat.id, formatCorrelations(tickers[0], await analyzeCorrelations(tickers)));
+      return;
+    }
+
+    if (command === "/leaders") {
+      const requested = args.map((arg) => arg.toUpperCase()).filter((arg) => /^[A-Z0-9.-]{1,12}$/.test(arg));
+      const tickers = requested.length >= 2 ? requested.slice(0, 8) : ["SBER", "GAZP", "LKOH", "YDEX", "ROSN"];
+      await sendMessage(token, message.chat.id, formatLeaders(await analyzeLeaders(tickers)));
       return;
     }
 

@@ -25,6 +25,7 @@ Telegram-бот на русском языке с актуальными кот�
 
 - `artifacts/api-server/src/bot/telegram.ts` — Telegram polling and command handlers
 - `artifacts/api-server/src/bot/moex.ts` — typed MOEX ISS API client and data formatting models
+- `artifacts/api-server/src/bot/research.ts` — feature engineering, pattern validation, correlations and lag analysis
 - `artifacts/api-server/src/routes/` — HTTP API routes
 
 ## Architecture decisions
@@ -38,6 +39,9 @@ Telegram-бот на русском языке с актуальными кот�
 - `/start` and `/help` show the bot guide.
 - `/imoex` returns the current IMOEX index value and daily range.
 - `/quote TICKER`, `/top`, and `/candles TICKER [days]` return live MOEX data.
+- `/features TICKER` calculates indicators and candle patterns from daily candles.
+- `/research TICKER...` runs train/test pattern discovery and caches results in memory.
+- `/patterns TICKER`, `/correlation TICKER...`, and `/leaders TICKER...` show research outputs.
 
 ## User preferences
 

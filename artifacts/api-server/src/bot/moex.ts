@@ -189,30 +189,37 @@ export async function getCandles(ticker: string, days: number): Promise<Candle[]
   const from = new Date(Date.now() - days * 3 * 86_400_000)
     .toISOString()
     .slice(0, 10);
-  const data = await fetchIss(path, { interval: 24, from, till: new Date().toISOString().slice(0, 10) });
-  const block = data.candles;
-  if (!block) throw new Error(`Для ${normalizedTicker} нет исторических данных`);
-
-  const candles = block.data.flatMap((row) => {
-    const [openValue, closeValue, highValue, lowValue, , volumeValue, beginValue] = row;
-    const open = asNumber(openValue);
-    const close = asNumber(closeValue);
-    const high = asNumber(highValue);
-    const low = asNumber(lowValue);
-    const volume = asNumber(volumeValue);
-    if (
-      typeof beginValue !== "string" ||
-      open === null ||
-      close === null ||
-      high === null ||
-      low === null ||
-      volume === null
-    ) {
-      return [];
+  const candles: Candle[] = [];
+  for (let start = 0; start < 5; start += 1) {
+    const data = await fetchIss(path, {
+      interval: 24,
+      from,
+      till: new Date().toISOString().slice(0, 10),
+      start: start * 500,
+    });
+    const block = data.candles;
+    if (!block || block.data.length === 0) break;
+    for (const row of block.data) {
+      const [openValue, closeValue, highValue, lowValue, , volumeValue, beginValue] = row;
+      const open = asNumber(openValue);
+      const close = asNumber(closeValue);
+      const high = asNumber(highValue);
+      const low = asNumber(lowValue);
+      const volume = asNumber(volumeValue);
+      if (
+        typeof beginValue !== "string" ||
+        open === null ||
+        close === null ||
+        high === null ||
+        low === null ||
+        volume === null
+      ) {
+        continue;
+      }
+      candles.push({ date: beginValue.slice(0, 10), open, high, low, close, volume });
     }
-
-    return [{ date: beginValue.slice(0, 10), open, high, low, close, volume }];
-  });
+    if (block.data.length < 500) break;
+  }
 
   if (candles.length === 0) {
     logger.info({ ticker: normalizedTicker }, "MOEX returned no candles");
